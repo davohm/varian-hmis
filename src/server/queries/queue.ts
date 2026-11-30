@@ -28,6 +28,8 @@ export interface QueueRow {
   priority: "red" | "yellow" | "green" | "normal";
   status: "waiting" | "called" | "in_service" | "done" | "cancelled";
   queuedAt: string;
+  roomId: string | null;
+  roomName: string | null;
   sex: "male" | "female" | "other";
   dob: string | null;
   allergies: string[];
@@ -42,11 +44,13 @@ export async function getActiveQueue(
 ): Promise<QueueRow[]> {
   const result = await db.execute(sql`
     SELECT q.id, q.encounter_id, q.patient_id, q.department, q.priority, q.status,
-      q.queued_at, p.mrn, p.first_name, p.last_name, p.sex, p.dob, p.allergies,
+      q.queued_at, q.room_id, r.name AS room_name,
+      p.mrn, p.first_name, p.last_name, p.sex, p.dob, p.allergies,
       e.encounter_no, e.payer_type
     FROM queue_entries q
     INNER JOIN patients p ON p.id = q.patient_id AND p.facility_id = q.facility_id
     INNER JOIN encounters e ON e.id = q.encounter_id AND e.facility_id = q.facility_id
+    LEFT JOIN rooms r ON r.id = q.room_id AND r.facility_id = q.facility_id
     WHERE q.facility_id = ${facilityId}::uuid
       AND q.department = ${department}
       AND q.status IN ('waiting', 'called', 'in_service')
@@ -71,6 +75,8 @@ export async function getActiveQueue(
       ? text(row.status)
       : "waiting") as QueueRow["status"],
     queuedAt: text(row.queued_at),
+    roomId: row.room_id == null ? null : text(row.room_id),
+    roomName: row.room_name == null || text(row.room_name) === "" ? null : text(row.room_name),
     sex: (["male", "female", "other"].includes(text(row.sex))
       ? text(row.sex)
       : "other") as QueueRow["sex"],

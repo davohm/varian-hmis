@@ -140,7 +140,13 @@ const SELECT_CLASS =
 const TEXTAREA_CLASS =
   "mt-1 min-h-20 w-full rounded-lg border border-input bg-transparent px-2.5 py-2 text-base outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30";
 
-const QUEUE_EVENTS = ["queue_changed", "queue.queued", "triage.recorded", "triage.called"] as const;
+// The SSE route normalises domain-event dots to underscores before emitting.
+const QUEUE_EVENTS = [
+  "queue_changed",
+  "queue_queued",
+  "triage_recorded",
+  "triage_called",
+] as const;
 
 const optionalNumberText = (key: MeasurementKey) =>
   z.string().refine((value) => {

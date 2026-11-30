@@ -495,6 +495,12 @@ describe("recordTriageVitals", () => {
         .from(queueEntries)
         .where(eq(queueEntries.id, result.doctorQueueEntryId));
       expect(doctorEntry[0]).toMatchObject({ roomId, department: "Doctor" });
+      const doctorQueue = await getActiveQueue(ctx.db, first.id, "Doctor");
+      expect(doctorQueue[0]).toMatchObject({
+        id: result.doctorQueueEntryId,
+        roomId,
+        roomName: "Consult 1",
+      });
 
       const anotherPatient = await queueTriagePatient(first, firstBranch);
       await expect(

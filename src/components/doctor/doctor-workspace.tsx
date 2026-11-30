@@ -9,14 +9,17 @@ import {
   Lock,
   Pill,
   Plus,
-  RefreshCw,
-  Stethoscope,
   UserRound,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import {
+  DoctorQueuePanel,
+  DOCTOR_STATUS_META,
+  type DoctorQueueEntry,
+} from "@/components/doctor/doctor-queue-panel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -52,36 +55,13 @@ import type {
 } from "@/server/queries/clinical";
 import { cn } from "cn";
 
-interface QueueEntry {
-  id: string;
-  encounterId: string;
-  patientId: string;
-  mrn: string;
-  firstName: string;
-  lastName: string;
-  encounterNo: string;
-  department: string;
-  priority: "red" | "yellow" | "green" | "normal";
-  status: string;
-  queuedAt: string;
-  sex: "male" | "female" | "other";
-  dob: string | null;
-  allergies: string[];
-  payerType: "cash" | "sha" | "insurance";
-}
+type QueueEntry = DoctorQueueEntry;
 
 type Detail = EncounterClinicalDetail;
 type LabOrder = Detail["labOrders"][number];
 type LabOrderItem = LabOrder["items"][number];
 type Prescription = Detail["prescriptions"][number];
 type Diagnosis = Detail["diagnoses"][number];
-
-const PRIORITY_BAR: Record<QueueEntry["priority"], string> = {
-  red: "border-l-[var(--status-critical)]",
-  yellow: "border-l-[var(--status-warning)]",
-  green: "border-l-[var(--status-normal)]",
-  normal: "border-l-border",
-};
 
 const PRIORITY_BADGE: Record<QueueEntry["priority"], string> = {
   red: "border-[var(--status-critical)] bg-[var(--status-critical-background)] text-[var(--status-critical-foreground)]",
@@ -90,6 +70,12 @@ const PRIORITY_BADGE: Record<QueueEntry["priority"], string> = {
   green:
     "border-[var(--status-normal)] bg-[var(--status-normal-background)] text-[var(--status-normal-foreground)]",
   normal: "border-border bg-secondary text-secondary-foreground",
+};
+
+const PAYER_LABELS: Record<QueueEntry["payerType"], string> = {
+  cash: "Cash",
+  sha: "SHA",
+  insurance: "Insurance",
 };
 
 const CATEGORY_STYLES: Record<TriageCategory, string> = {
@@ -144,6 +130,30 @@ const PRESCRIPTION_STATUS_STYLES: Record<string, string> = {
 };
 
 const ACTIVE_LAB_STATUSES = new Set(["ordered", "collected", "in_progress", "resulted"]);
+
+// SSE event names are dot-normalised to underscores by /api/events.
+const QUEUE_ONLY_EVENTS = [
+  "queue_changed",
+  "queue_queued",
+  "triage_recorded",
+  "encounter_closed",
+  "consultation_started",
+] as const;
+const CLINICAL_EVENTS = [
+  "clinical_note_saved",
+  "diagnosis_recorded",
+  "diagnosis_voided",
+  "lab_order_created",
+  "lab_order_cancelled",
+  "lab_sample_collected",
+  "lab_processing_started",
+  "lab_results_entered",
+  "lab_results_verified",
+  "prescription_created",
+  "prescription_cancelled",
+  "prescription_dispensed",
+  "prescription_reversed",
+] as const;
 
 const TEXTAREA_CLASS =
   "w-full min-w-0 rounded-lg border border-input bg-transparent px-2.5 py-1.5 text-sm transition-colors outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:bg-input/50 disabled:opacity-60 dark:bg-input/30";
@@ -335,7 +345,11 @@ function ResultRow({ result }: { result: LabOrderItem["results"][number] }) {
 export function DoctorWorkspace() {
   const [entries, setEntries] = useState<QueueEntry[]>([]);
   const [loading, setLoading] = useState(true);
-  const [selected, setSelected] = useState<QueueEntry | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [queueError, setQueueError] = useState<string | null>(null);
+  const [live, setLive] = useState(true);
+  const [streamToken, setStreamToken] = useState(0);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [restrictedAccess, setRestrictedAccess] = useState<{
@@ -380,15 +394,23 @@ export function DoctorWorkspace() {
   const [outcome, setOutcome] = useState<DischargeOutcome>("discharged");
   const [outcomeNotes, setOutcomeNotes] = useState("");
 
+  const selected = useMemo(
+    () => entries.find((entry) => entry.id === selectedId) ?? null,
+    [entries, selectedId],
+  );
+
   const keysRef = useRef<Record<string, string>>({});
   const selectedRef = useRef<QueueEntry | null>(null);
+  const selectedIdRef = useRef<string | null>(null);
+  const departedNoticeRef = useRef<string | null>(null);
   const labDialogRef = useRef<HTMLDialogElement>(null);
   const rxDialogRef = useRef<HTMLDialogElement>(null);
   const outcomeDialogRef = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
     selectedRef.current = selected;
-  }, [selected]);
+    selectedIdRef.current = selectedId;
+  }, [selected, selectedId]);
 
   function keyFor(scope: string): string {
     if (!keysRef.current[scope]) keysRef.current[scope] = crypto.randomUUID();
@@ -435,20 +457,36 @@ export function DoctorWorkspace() {
   const refreshQueue = useCallback(async () => {
     try {
       const response = await fetch("/api/queue?department=Doctor", { cache: "no-store" });
-      if (!response.ok) return;
+      if (!response.ok) throw new Error(`Could not load queue (${response.status})`);
       const data = (await response.json()) as { entries: QueueEntry[] };
       setEntries(data.entries);
-      const current = selectedRef.current;
-      if (current && !data.entries.some((entry) => entry.id === current.id)) {
-        setSelected(null);
+      setQueueError(null);
+
+      const current = selectedIdRef.current;
+      if (current && !data.entries.some((entry) => entry.id === current)) {
+        selectedIdRef.current = null;
+        setSelectedId(null);
         setDetail(null);
         setRestrictedAccess(null);
         setAccessReason("");
+        if (departedNoticeRef.current !== current) {
+          departedNoticeRef.current = current;
+          toast.info("The selected patient has left the doctor queue");
+        }
       }
+    } catch (caught) {
+      // Keep the last good queue on screen while the retry affordance is shown.
+      setQueueError(caught instanceof Error ? caught.message : "Could not load the queue");
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   }, []);
+
+  const refreshNow = useCallback(() => {
+    setRefreshing(true);
+    void refreshQueue();
+  }, [refreshQueue]);
 
   useEffect(() => {
     void refreshQueue();
@@ -460,45 +498,23 @@ export function DoctorWorkspace() {
       const current = selectedRef.current;
       if (current) void loadDetail(current.encounterId);
     };
-    source.addEventListener("queue_changed", onQueue);
-    source.addEventListener("queue_queued", onQueue);
-    source.addEventListener("encounter_closed", onQueue);
-    source.addEventListener("consultation_started", onQueue);
-    source.addEventListener("clinical_note_saved", onClinical);
-    source.addEventListener("diagnosis_recorded", onClinical);
-    source.addEventListener("diagnosis_voided", onClinical);
-    source.addEventListener("lab_order_created", onClinical);
-    source.addEventListener("lab_order_cancelled", onClinical);
-    source.addEventListener("lab_sample_collected", onClinical);
-    source.addEventListener("lab_processing_started", onClinical);
-    source.addEventListener("lab_results_entered", onClinical);
-    source.addEventListener("lab_results_verified", onClinical);
-    source.addEventListener("prescription_created", onClinical);
-    source.addEventListener("prescription_cancelled", onClinical);
-    source.addEventListener("prescription_dispensed", onClinical);
-    source.addEventListener("prescription_reversed", onClinical);
+    const onOpen = () => setLive(true);
+    const onError = () => setLive(false);
+    source.addEventListener("open", onOpen);
+    source.addEventListener("error", onError);
+    source.addEventListener("stream_error", onError);
+    for (const event of QUEUE_ONLY_EVENTS) source.addEventListener(event, onQueue);
+    for (const event of CLINICAL_EVENTS) source.addEventListener(event, onClinical);
     return () => {
       clearInterval(interval);
-      source.removeEventListener("queue_changed", onQueue);
-      source.removeEventListener("queue_queued", onQueue);
-      source.removeEventListener("encounter_closed", onQueue);
-      source.removeEventListener("consultation_started", onQueue);
-      source.removeEventListener("clinical_note_saved", onClinical);
-      source.removeEventListener("diagnosis_recorded", onClinical);
-      source.removeEventListener("diagnosis_voided", onClinical);
-      source.removeEventListener("lab_order_created", onClinical);
-      source.removeEventListener("lab_order_cancelled", onClinical);
-      source.removeEventListener("lab_sample_collected", onClinical);
-      source.removeEventListener("lab_processing_started", onClinical);
-      source.removeEventListener("lab_results_entered", onClinical);
-      source.removeEventListener("lab_results_verified", onClinical);
-      source.removeEventListener("prescription_created", onClinical);
-      source.removeEventListener("prescription_cancelled", onClinical);
-      source.removeEventListener("prescription_dispensed", onClinical);
-      source.removeEventListener("prescription_reversed", onClinical);
+      source.removeEventListener("open", onOpen);
+      source.removeEventListener("error", onError);
+      source.removeEventListener("stream_error", onError);
+      for (const event of QUEUE_ONLY_EVENTS) source.removeEventListener(event, onQueue);
+      for (const event of CLINICAL_EVENTS) source.removeEventListener(event, onClinical);
       source.close();
     };
-  }, [loadDetail, refreshQueue]);
+  }, [loadDetail, refreshQueue, streamToken]);
 
   useEffect(() => {
     void (async () => {
@@ -552,7 +568,9 @@ export function DoctorWorkspace() {
   }, [icdQuery]);
 
   async function selectPatient(entry: QueueEntry) {
-    setSelected(entry);
+    selectedIdRef.current = entry.id;
+    departedNoticeRef.current = null;
+    setSelectedId(entry.id);
     setDetail(null);
     setRestrictedAccess(null);
     setAccessReason("");
@@ -774,7 +792,8 @@ export function DoctorWorkspace() {
     if (ok) {
       outcomeDialogRef.current?.close();
       setOutcomeNotes("");
-      setSelected(null);
+      selectedIdRef.current = null;
+      setSelectedId(null);
       setDetail(null);
       await refreshQueue();
     }
@@ -849,80 +868,17 @@ export function DoctorWorkspace() {
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,0.8fr)_minmax(0,1.6fr)]">
-      <section
-        data-testid="doctor-live-queue"
-        className="self-start overflow-hidden rounded-lg border border-border bg-card lg:sticky lg:top-4"
-      >
-        <div className="flex items-center justify-between border-b border-border px-4 py-3">
-          <div>
-            <h2 className="text-sm font-semibold text-primary">Doctor queue</h2>
-            <p className="text-xs text-muted-foreground">Priority order, then arrival time</p>
-          </div>
-          <div className="flex items-center gap-2">
-            <Badge variant="secondary">{entries.length}</Badge>
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={() => void refreshQueue()}
-              aria-label="Refresh doctor queue"
-            >
-              <RefreshCw aria-hidden="true" />
-            </Button>
-          </div>
-        </div>
-
-        {loading ? (
-          <p className="px-4 py-6 text-sm text-muted-foreground">Loading doctor queue…</p>
-        ) : entries.length === 0 ? (
-          <div data-testid="doctor-queue-empty" className="px-4 py-8 text-sm text-muted-foreground">
-            <Stethoscope className="mb-2 size-5 text-muted-foreground" aria-hidden="true" />
-            No patients waiting for a doctor.
-          </div>
-        ) : (
-          <ul className="divide-y divide-border">
-            {entries.map((entry) => {
-              const active = selected?.id === entry.id;
-              return (
-                <li key={entry.id} data-testid={`queue-row-${entry.id}`}>
-                  <button
-                    type="button"
-                    onClick={() => void selectPatient(entry)}
-                    className={cn(
-                      "flex w-full items-center justify-between gap-3 border-l-4 px-4 py-3 text-left transition-colors hover:bg-secondary",
-                      PRIORITY_BAR[entry.priority],
-                      active && "bg-secondary",
-                    )}
-                  >
-                    <span className="min-w-0">
-                      <span className="block truncate text-sm font-medium">
-                        {entry.firstName} {entry.lastName}
-                      </span>
-                      <span className="mt-0.5 block font-mono text-xs text-muted-foreground">
-                        {entry.mrn} · {entry.encounterNo}
-                      </span>
-                    </span>
-                    <span className="flex shrink-0 flex-col items-end gap-1">
-                      <Badge variant="outline" className={PRIORITY_BADGE[entry.priority]}>
-                        {entry.priority}
-                      </Badge>
-                      <span className="text-[11px] text-muted-foreground">
-                        {entry.allergies.length > 0 ? (
-                          <span className="inline-flex items-center gap-1 text-[var(--status-critical-foreground)] dark:text-[var(--status-critical)]">
-                            <AlertTriangle className="size-3" aria-hidden="true" />
-                            Allergy
-                          </span>
-                        ) : (
-                          formatDateTime(entry.queuedAt)
-                        )}
-                      </span>
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </section>
+      <DoctorQueuePanel
+        entries={entries}
+        loading={loading}
+        refreshing={refreshing}
+        error={queueError}
+        live={live}
+        selectedId={selectedId}
+        onRefresh={refreshNow}
+        onReconnect={() => setStreamToken((token) => token + 1)}
+        onSelect={(entry) => void selectPatient(entry)}
+      />
 
       <div className="space-y-6">
         {!selected ? (
@@ -955,6 +911,20 @@ export function DoctorWorkspace() {
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant="outline" className={PRIORITY_BADGE[selected.priority]}>
+                    {selected.priority === "normal" ? "Normal" : selected.priority}
+                  </Badge>
+                  <Badge
+                    variant="outline"
+                    className={DOCTOR_STATUS_META[selected.status]?.badge}
+                  >
+                    {DOCTOR_STATUS_META[selected.status]?.label ?? selected.status}
+                  </Badge>
+                  {selected.roomName ? (
+                    <Badge variant="outline" className="border-border bg-secondary text-secondary-foreground">
+                      Room: {selected.roomName}
+                    </Badge>
+                  ) : null}
                   {detail?.vitals ? (
                     <Badge
                       variant="outline"
@@ -964,9 +934,7 @@ export function DoctorWorkspace() {
                       {TRIAGE_CATEGORY_LABELS[detail.vitals.category as TriageCategory]}
                     </Badge>
                   ) : null}
-                  <Badge variant="outline" className="capitalize">
-                    {selected.payerType}
-                  </Badge>
+                  <Badge variant="outline">{PAYER_LABELS[selected.payerType]}</Badge>
                   {(() => {
                     const privacy =
                       detail?.privacy ??
@@ -1008,6 +976,10 @@ export function DoctorWorkspace() {
                 <div>
                   <dt className="text-muted-foreground">Blood group</dt>
                   <dd className="font-medium">{detail?.patient.bloodGroup ?? "—"}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">Queued</dt>
+                  <dd className="font-medium">{formatDateTime(selected.queuedAt)}</dd>
                 </div>
                 <div className="col-span-2">
                   <dt className="text-muted-foreground">Allergies</dt>
