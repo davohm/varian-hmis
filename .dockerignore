@@ -1,0 +1,44 @@
+# Keep the build context small and never ship local state or secrets.
+
+# VCS and CI
+.git
+.github
+.gitignore
+
+# Dependencies and build output (rebuilt inside the image)
+node_modules
+.next
+.next-dev
+coverage
+playwright-report
+test-results
+
+# Local environment files — compose injects real values at runtime
+.env
+.env.*
+.env.local
+!.env.example
+
+# Local database and backup artefacts
+backups
+*.log
+npm-debug.log*
+
+# Not needed by the running app. Keep tests/: next build type-checks the whole
+# program and scripts/cleanup-cloud-test-facilities.ts imports tests/helpers.
+e2e
+docs
+deploy
+
+# Container/build metadata
+Dockerfile
+.dockerignore
+docker-compose.yml
+
+# Editor and OS noise
+.vscode
+.idea
+.DS_Store
+.tastemaker
+AGENTS.md
+README.md
