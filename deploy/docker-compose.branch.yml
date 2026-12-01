@@ -12,7 +12,8 @@
 
 services:
   postgres:
-    image: postgres:17
+    # pgvector is required by migration 0040 for report-text embeddings.
+    image: pgvector/pgvector:pg17
     container_name: ${BRANCH_CONTAINER_PREFIX:-varian-branch}-postgres
     restart: unless-stopped
     environment:
@@ -21,6 +22,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the branch env file}
     volumes:
       - branch_pgdata:/var/lib/postgresql/data
+    shm_size: 1gb
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-varian} -d ${POSTGRES_DB:-varian-hmis}"]
       interval: 10s

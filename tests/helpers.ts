@@ -108,6 +108,7 @@ import {
   remittances,
   reorderLevels,
   reportCells,
+  reportChunks,
   reportDefinitions,
   reportRuns,
   reportSavedViews,
@@ -375,6 +376,7 @@ export async function cleanupTestFacility(db: TestDatabase["db"], facilityId: st
     await tx.delete(eyeAssessments).where(eq(eyeAssessments.facilityId, facilityId));
     await tx.delete(diagnoses).where(eq(diagnoses.facilityId, facilityId));
     await tx.delete(clinicalNotes).where(eq(clinicalNotes.facilityId, facilityId));
+    await tx.delete(reportChunks).where(eq(reportChunks.facilityId, facilityId));
     await tx.delete(items).where(eq(items.facilityId, facilityId));
     await tx.delete(labTests).where(eq(labTests.facilityId, facilityId));
     await tx.delete(triageVitals).where(eq(triageVitals.facilityId, facilityId));

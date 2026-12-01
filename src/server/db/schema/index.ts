@@ -10,6 +10,7 @@ export * from "./payroll";
 export * from "./procurement";
 export * from "./privacy";
 export * from "./regulatory";
+export * from "./report-chunks";
 export * from "./reporting";
 export * from "./revenue";
 export * from "./sha";

@@ -24,6 +24,8 @@ One write authority per facility: `clinic` in local mode, `cloud` otherwise.
 Core: `DATABASE_URL`, `APP_MODE` (`cloud` | `clinic`), `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET`.
 Sync (clinic): `SYNC_ENABLED`, `CLOUD_URL`, `FACILITY_ID`, `FACILITY_SYNC_TOKEN`,
 `FACILITY_DEVICE_KEY`, `SYNC_BATCH_SIZE`, `SYNC_POLL_MS`, `SYNC_PULL_MS`, `SYNC_TIMEOUT_MS`.
+Report embeddings: `EMBEDDING_BASE_URL`, `EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS`,
+`EMBEDDING_TIMEOUT_MS`, `EMBEDDING_LOCAL_HOSTS`, `EMBEDDING_API_KEY_ENV`.
 
 Backups:
 
@@ -32,8 +34,13 @@ Backups:
 | `BACKUP_ENCRYPTION_KEY` | base64 AES-256 key, required for live backups | none |
 | `BACKUP_DIR` | output directory | `./backups` |
 | `BACKUP_RETENTION_DAYS` | number of daily backups to keep (1–365) | `14` |
-| `PG_BIN_DIR` | directory holding `pg_dump` / `pg_restore` / `psql` | PostgreSQL 17 install path |
+| `PG_BIN_DIR` | directory holding `pg_dump` / `pg_restore` / `psql` | matching PostgreSQL major-version install path (PG18 locally) |
 | `PG_DUMP_BIN`, `PG_RESTORE_BIN`, `PSQL_BIN` | full binary path overrides | from `PG_BIN_DIR` |
+
+On this workstation the PostgreSQL 17 client directory no longer exists; the installed client is
+under `C:\Program Files\PostgreSQL\18\bin`. A newer `psql` client can connect to a PG17 server, but
+`pg_dump` and `pg_restore` must match the **server** major version. Use the binaries inside
+`pgvector/pgvector:pg17` for deployment-server dumps when local matching binaries are unavailable.
 
 Generate a key once and store it outside the database host:
 
@@ -44,6 +51,96 @@ openssl rand -base64 32
 Never paste `DATABASE_URL` or `BACKUP_ENCRYPTION_KEY` into tickets, chat or shell history.
 The backup script passes credentials to PostgreSQL through `PG*` environment variables, not argv,
 and redacts secrets from its own logs.
+
+## 2a. Report-text search and pgvector
+
+All clinical data remains in PostgreSQL. Imaging scans/DICOM instances are stored one instance per
+row as `BYTEA` with typed metadata; pgvector stores **report-text embeddings only**, never image
+files. S3 and workstation-local storage are not used. The production target has more than 10 TB of
+SSD storage, so backup, WAL and index growth are sized on the database host.
+
+HQ and branch Compose files use `pgvector/pgvector:pg17` with `shm_size: 1gb`. Migration `0040`
+runs `CREATE EXTENSION IF NOT EXISTS vector;`, creates `report_chunks` with `vector(768)` plus a
+generated `tsvector`, and installs GIN and HNSW cosine indexes. The local workstation runs
+PostgreSQL 18.6. Its EDB installation does not ship pgvector; it was made pgvector-capable on
+2026-12-01 with the unofficial PG18 Windows build from `1Henryc/pgvector-windows-binaries`,
+release `v0.8.7`, asset `pgvector-v0.8.7-pg18-windows-x64.zip`, SHA256
+`54e767b3f6f1b9a2b61363f999d1cc090a975831b9a052487d2dca65456ee925`. The verified `lib\vector.dll`
+and `share\extension\*` files were copied with administrator rights into
+`C:\Program Files\PostgreSQL\18\lib` and `C:\Program Files\PostgreSQL\18\share\extension`, then
+`CREATE EXTENSION IF NOT EXISTS vector;` and `npm.cmd run db:migrate` were run against
+`varian-hmis-db`.
+
+Verify the local node with:
+
+```powershell
+$psql = "C:\Program Files\PostgreSQL\18\bin\psql.exe"
+$url = "postgresql://postgres:postgres@localhost:5432/varian-hmis-db"
+& $psql $url -c "SELECT extname, extversion FROM pg_extension WHERE extname = 'vector';"
+& $psql $url -c "SELECT indexname FROM pg_indexes WHERE tablename = 'report_chunks' ORDER BY indexname;"
+& $psql $url -c "SELECT table_name, capture, enabled, no_hard_delete FROM sync_tables WHERE table_name = 'report_chunks';"
+```
+
+For deployment-image compatibility, repeat migration and tests against a disposable PG17 pgvector
+database:
+
+```powershell
+docker run --rm -d --name varian-pgvector-check `
+  -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=varian-hmis-db `
+  -p 55432:5432 pgvector/pgvector:pg17
+
+$env:DATABASE_URL = "postgresql://postgres:postgres@localhost:55432/varian-hmis-db"
+$env:PSQL_BIN = "C:\Program Files\PostgreSQL\18\bin\psql.exe"
+npm.cmd run db:migrate
+npm.cmd run db:seed
+npm.cmd test
+docker exec varian-pgvector-check psql -U postgres -d varian-hmis-db -c "SELECT extversion FROM pg_extension WHERE extname = 'vector';"
+docker exec varian-pgvector-check psql -U postgres -d varian-hmis-db -c "SELECT indexname FROM pg_indexes WHERE tablename = 'report_chunks' ORDER BY indexname;"
+docker exec varian-pgvector-check psql -U postgres -d varian-hmis-db -c "SELECT table_name, capture, enabled, no_hard_delete FROM sync_tables WHERE table_name = 'report_chunks';"
+docker rm -f varian-pgvector-check
+```
+
+Verified on 2026-12-01 against both the local PostgreSQL 18.6 development database and a
+disposable `pgvector/pgvector:pg17` container: extension `vector 0.8.7`, all seven `report_chunks`
+indexes present, generated `search_tsv`, `vector` embedding type, protected-record delete trigger,
+sync flags `capture = false`, `enabled = false`, `no_hard_delete = true`, typecheck and lint clean,
+and the full suite passed with **35 files / 443 tests** after seeding. The scratch container was
+removed after verification; the local development database now has migration `0040` applied.
+
+Verify migration/extension/index state before enabling report search on a node. `report_chunks` must
+show `capture = false`, `enabled = false`, `no_hard_delete = true`: chunks are rebuilt locally from
+synced report text and embeddings are never pushed through HQ sync. The indexing command writes an
+audited `status: "synced"` outbox event marked `local-derived`; it is not a pending sync payload.
+
+### Local embedding service
+
+Run an Ollama-compatible embedding service on the facility node, not on a public endpoint. Defaults
+are `http://127.0.0.1:11434`, `nomic-embed-text`, 768 dimensions and a 10 second timeout. Pull the
+model once on the node:
+
+```bash
+ollama pull nomic-embed-text
+```
+
+If the service runs under a Docker Compose service name such as `embeddings`, set
+`EMBEDDING_BASE_URL=http://embeddings:11434` and add `EMBEDDING_LOCAL_HOSTS=embeddings`. Public or
+unlisted external hosts are rejected before any request is made; patient report text must never be
+sent to a third-party embedding API. If the service needs a bearer token, put the token in its own
+environment variable and set `EMBEDDING_API_KEY_ENV` to that variable's **name**. Never commit the
+token.
+
+There is no silent embedding fallback. A missing service, wrong model, wrong dimension or timeout
+fails the indexing command so it can be retried after the local service is healthy. Changing
+`EMBEDDING_MODEL` or the embedding version requires reindexing because search only reads chunks
+matching the query model and version. `deterministic-test-v1` is an injectable offline test adapter
+with no semantic quality and must never be selected in production.
+
+Backups include the `vector` extension, `report_chunks` embeddings and all `BYTEA` scan data in the
+same encrypted `pg_dump`. Use `pg_dump`/`pg_restore` binaries matching the target server major
+version (the installed PG18 binaries for the local development server, or the binaries inside
+`pgvector/pgvector:pg17` for deployment servers), and restore only into an empty pgvector-capable
+scratch database. After restore, repeat the verification queries above; an extension-less scratch
+cluster is not a valid restore test.
 
 ## 3. Schema and seed
 
@@ -182,6 +279,10 @@ Run `npm run db:seed` first so `FAM` exists. Use only on disposable local/test d
 | Duplicate MRN during seeding | Use the performance seed, which derives MRNs and IDs from an index; do not re-run ad-hoc inserts. |
 | Backup directory permission denied | Point `BACKUP_DIR` at a writable local/USB path; permissions are set to owner-only on new archives. |
 | Port 5432 busy | Stop the other PostgreSQL service; use only the local PG 17 instance for development. |
+| Migration 0040 fails with `type "vector" does not exist` | The target database is not pgvector-capable; deploy with `pgvector/pgvector:pg17` or install the matching extension before migrating. |
+| Report indexing fails with an embedding HTTP/dimension error | Check the local embedding service, `EMBEDDING_BASE_URL`, `EMBEDDING_MODEL` and `EMBEDDING_DIMENSIONS=768`; do not add a public fallback. |
+| Report search returns no chunks after a model change | Search is model/version scoped; reindex affected reports with the new local model. |
+| Sync monitor shows pending `report_chunks` rows | None should exist; check that the registry remains `capture = false` and that only the `status: "synced"` local-derived event was written. |
 | Sync worker refuses to start | Verify clinic env vars and that the cloud has a matching facility/device token. |
 
 After any incident, preserve the failing command's exit code and log excerpt (redacted), note the

@@ -217,6 +217,7 @@ export const SYNC_NO_HARD_DELETE_TABLES = [
   "patient_recalls",
   "triage_vitals",
   "clinical_notes",
+  "report_chunks",
   "diagnoses",
   "lab_orders",
   "lab_order_items",
