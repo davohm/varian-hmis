@@ -129,6 +129,8 @@ import {
   statutoryFeeSchedules,
   statutoryRates,
   stockLedger,
+  stockTakeLines,
+  stockTakes,
   staffProfiles,
   staffRoleScopes,
   stores,
@@ -137,6 +139,8 @@ import {
   supplierPayments,
   supplierQuoteLines,
   supplierQuotes,
+  supplierReturnLines,
+  supplierReturns,
   suppliers,
   supportServiceLicences,
   syncOutbox,
@@ -289,6 +293,8 @@ export async function cleanupTestFacility(db: TestDatabase["db"], facilityId: st
     // Procurement documents reference each other, stock batches and journals.
     // Remove them in reverse creation order before those parents are torn down.
     await tx.delete(supplierPayments).where(eq(supplierPayments.facilityId, facilityId));
+    await tx.delete(supplierReturnLines).where(eq(supplierReturnLines.facilityId, facilityId));
+    await tx.delete(supplierReturns).where(eq(supplierReturns.facilityId, facilityId));
     await tx.delete(supplierInvoiceLines).where(eq(supplierInvoiceLines.facilityId, facilityId));
     await tx.delete(supplierInvoices).where(eq(supplierInvoices.facilityId, facilityId));
     await tx.delete(goodsReceiptLines).where(eq(goodsReceiptLines.facilityId, facilityId));
@@ -357,6 +363,8 @@ export async function cleanupTestFacility(db: TestDatabase["db"], facilityId: st
     await tx.delete(priceLists).where(eq(priceLists.facilityId, facilityId));
     await tx.delete(services).where(eq(services.facilityId, facilityId));
     await tx.delete(dispenses).where(eq(dispenses.facilityId, facilityId));
+    await tx.delete(stockTakeLines).where(eq(stockTakeLines.facilityId, facilityId));
+    await tx.delete(stockTakes).where(eq(stockTakes.facilityId, facilityId));
     await tx.delete(stockLedger).where(eq(stockLedger.facilityId, facilityId));
     await tx.delete(itemBatches).where(eq(itemBatches.facilityId, facilityId));
     await tx.delete(labResults).where(eq(labResults.facilityId, facilityId));

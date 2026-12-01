@@ -6,6 +6,16 @@ import { apiErrorResponse } from "@/server/auth/api-error";
 import { requireApiFacility } from "@/server/auth/api-context";
 import { ForbiddenError, UnauthorizedError } from "@/server/auth/guards";
 import {
+  approveStockTake,
+  approveSupplierReturn,
+  cancelStockTake,
+  cancelSupplierReturn,
+  createStockTake,
+  createSupplierReturn,
+  recordStockTakeCounts,
+  submitStockTake,
+} from "@/server/commands/inventory";
+import {
   approvePurchaseOrder,
   approvePurchaseRequisition,
   createPurchaseOrder,
@@ -27,8 +37,10 @@ import {
   getPurchaseOrder,
   getRequisition,
   getRfq,
+  getStockTake,
   getStockValuation,
   getSupplierInvoice,
+  getSupplierReturn,
   getThreeWayVarianceReport,
   listGoodsReceipts,
   listProcurementItems,
@@ -37,9 +49,11 @@ import {
   listReorderRows,
   listRequisitions,
   listRfqs,
+  listStockTakes,
   listSupplierInvoices,
   listSupplierPayments,
   listSupplierQuotes,
+  listSupplierReturns,
   listSuppliers,
 } from "@/server/queries/procurement";
 
@@ -68,6 +82,18 @@ const commands: Record<string, (input: Record<string, unknown>) => Promise<unkno
   recordSupplierPayment: (input) =>
     recordSupplierPayment(input as Parameters<typeof recordSupplierPayment>[0]),
   setReorderLevel: (input) => setReorderLevel(input as Parameters<typeof setReorderLevel>[0]),
+  createStockTake: (input) => createStockTake(input as Parameters<typeof createStockTake>[0]),
+  recordStockTakeCounts: (input) =>
+    recordStockTakeCounts(input as Parameters<typeof recordStockTakeCounts>[0]),
+  submitStockTake: (input) => submitStockTake(input as Parameters<typeof submitStockTake>[0]),
+  approveStockTake: (input) => approveStockTake(input as Parameters<typeof approveStockTake>[0]),
+  cancelStockTake: (input) => cancelStockTake(input as Parameters<typeof cancelStockTake>[0]),
+  createSupplierReturn: (input) =>
+    createSupplierReturn(input as Parameters<typeof createSupplierReturn>[0]),
+  approveSupplierReturn: (input) =>
+    approveSupplierReturn(input as Parameters<typeof approveSupplierReturn>[0]),
+  cancelSupplierReturn: (input) =>
+    cancelSupplierReturn(input as Parameters<typeof cancelSupplierReturn>[0]),
 };
 
 export async function GET(request: NextRequest) {
@@ -79,6 +105,8 @@ export async function GET(request: NextRequest) {
     const purchaseOrderId = url.searchParams.get("purchaseOrderId") ?? undefined;
     const goodsReceiptId = url.searchParams.get("goodsReceiptId") ?? undefined;
     const supplierInvoiceId = url.searchParams.get("supplierInvoiceId") ?? undefined;
+    const stockTakeId = url.searchParams.get("stockTakeId") ?? undefined;
+    const supplierReturnId = url.searchParams.get("supplierReturnId") ?? undefined;
 
     const [
       overview,
@@ -101,6 +129,10 @@ export async function GET(request: NextRequest) {
       stockValuation,
       expiryReport,
       varianceReport,
+      stockTakes,
+      stockTakeDetail,
+      supplierReturns,
+      supplierReturnDetail,
     ] = await Promise.all([
       getProcurementOverview(db, facilityId),
       listSuppliers(db, facilityId),
@@ -124,6 +156,10 @@ export async function GET(request: NextRequest) {
       getStockValuation(db, facilityId),
       getExpiryReport(db, facilityId),
       getThreeWayVarianceReport(db, facilityId),
+      listStockTakes(db, facilityId),
+      stockTakeId ? getStockTake(db, facilityId, stockTakeId) : Promise.resolve(null),
+      listSupplierReturns(db, facilityId),
+      supplierReturnId ? getSupplierReturn(db, facilityId, supplierReturnId) : Promise.resolve(null),
     ]);
 
     return NextResponse.json({
@@ -147,6 +183,10 @@ export async function GET(request: NextRequest) {
       stockValuation,
       expiryReport,
       varianceReport,
+      stockTakes,
+      stockTakeDetail,
+      supplierReturns,
+      supplierReturnDetail,
     });
   } catch (error) {
     if (error instanceof UnauthorizedError || error instanceof ForbiddenError) {

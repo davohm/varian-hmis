@@ -57,6 +57,8 @@ export const stockReasonEnum = pgEnum("stock_reason", [
   "transfer_in",
   "transfer_out",
   "reversal",
+  "stock_take",
+  "purchase_return",
 ]);
 
 /** A lab parameter definition carried inside `lab_tests.parameters`. */

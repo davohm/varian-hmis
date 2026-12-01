@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   boolean,
   date,
@@ -50,6 +51,21 @@ export const supplierInvoiceStatusEnum = pgEnum("supplier_invoice_status", [
 ]);
 
 export const supplierPaymentMethodEnum = pgEnum("supplier_payment_method", ["cash", "bank"]);
+
+/** A stock take is counted, submitted, then posted by a different approver. */
+export const stockTakeStatusEnum = pgEnum("stock_take_status", [
+  "draft",
+  "submitted",
+  "approved",
+  "cancelled",
+]);
+
+/** Goods returned outwards: drafted, then approved with a credit note. */
+export const supplierReturnStatusEnum = pgEnum("supplier_return_status", [
+  "draft",
+  "approved",
+  "cancelled",
+]);
 
 /**
  * Supplier master. Each row belongs to one facility; cloud-owned catalogues can
@@ -396,6 +412,11 @@ export const supplierInvoices = pgTable(
     invoiceDate: date("invoice_date", { mode: "string" }).notNull(),
     amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
     paidAmount: numeric("paid_amount", { precision: 14, scale: 2 }).notNull().default("0"),
+    // Approved supplier returns credit the invoice; outstanding is
+    // amount - credited - paid. Credit notes never rewrite the original amount.
+    creditedAmount: numeric("credited_amount", { precision: 14, scale: 2 })
+      .notNull()
+      .default("0"),
     currency: varchar("currency", { length: 8 }).notNull().default("KES"),
     recordedBy: text("recorded_by").notNull(),
     journalEntryId: uuid("journal_entry_id"),
@@ -472,6 +493,163 @@ export const supplierPayments = pgTable(
   }),
 );
 
+/**
+ * A physical count of one store. Lines snapshot the system balance when the
+ * sheet is opened; approving the take posts the counted balance as a new
+ * stock_ledger movement, so the ledger stays the single source of truth.
+ */
+export const stockTakes = pgTable(
+  "stock_takes",
+  {
+    id: uuid("id").primaryKey().$defaultFn(newId),
+    facilityId: uuid("facility_id")
+      .notNull()
+      .references(() => facilities.id, { onDelete: "restrict" }),
+    stockTakeNo: varchar("stock_take_no", { length: 40 }).notNull(),
+    storeId: uuid("store_id")
+      .notNull()
+      .references(() => stores.id, { onDelete: "restrict" }),
+    status: stockTakeStatusEnum("status").notNull().default("draft"),
+    description: text("description"),
+    note: text("note"),
+    submittedBy: text("submitted_by"),
+    submittedAt: timestamp("submitted_at", { withTimezone: true }),
+    approvedBy: text("approved_by"),
+    approvedAt: timestamp("approved_at", { withTimezone: true }),
+    postedAt: timestamp("posted_at", { withTimezone: true }),
+    cancelledReason: text("cancelled_reason"),
+    ...auditColumns,
+  },
+  (table) => ({
+    facilityNoIdx: uniqueIndex("stock_takes_facility_no_idx").on(
+      table.facilityId,
+      table.stockTakeNo,
+    ),
+    facilityStoreStatusIdx: index("stock_takes_facility_store_status_idx").on(
+      table.facilityId,
+      table.storeId,
+      table.status,
+    ),
+    // One open sheet per store prevents two counts racing to post variances.
+    openStoreIdx: uniqueIndex("stock_takes_open_store_idx")
+      .on(table.facilityId, table.storeId)
+      .where(sql`${table.status} in ('draft', 'submitted')`),
+  }),
+);
+
+export const stockTakeLines = pgTable(
+  "stock_take_lines",
+  {
+    id: uuid("id").primaryKey().$defaultFn(newId),
+    facilityId: uuid("facility_id")
+      .notNull()
+      .references(() => facilities.id, { onDelete: "restrict" }),
+    stockTakeId: uuid("stock_take_id")
+      .notNull()
+      .references(() => stockTakes.id, { onDelete: "restrict" }),
+    itemId: uuid("item_id")
+      .notNull()
+      .references(() => items.id, { onDelete: "restrict" }),
+    batchId: uuid("batch_id")
+      .notNull()
+      .references(() => itemBatches.id, { onDelete: "restrict" }),
+    systemQuantity: integer("system_quantity").notNull(),
+    countedQuantity: integer("counted_quantity"),
+    // counted - system at the moment the sheet was opened; kept for variance reports.
+    varianceQuantity: integer("variance_quantity"),
+    unitCost: numeric("unit_cost", { precision: 12, scale: 2 }).notNull().default("0"),
+    note: text("note"),
+    ...auditColumns,
+  },
+  (table) => ({
+    takeBatchIdx: uniqueIndex("stock_take_lines_take_batch_idx").on(
+      table.stockTakeId,
+      table.batchId,
+    ),
+    facilityIdx: index("stock_take_lines_facility_idx").on(table.facilityId),
+  }),
+);
+
+/**
+ * Goods returned outwards against a received and invoiced supplier order.
+ * Approving a return posts the stock-out and the credit note journal, and
+ * credits the invoice; it never rewrites the invoice amount.
+ */
+export const supplierReturns = pgTable(
+  "supplier_returns",
+  {
+    id: uuid("id").primaryKey().$defaultFn(newId),
+    facilityId: uuid("facility_id")
+      .notNull()
+      .references(() => facilities.id, { onDelete: "restrict" }),
+    returnNo: varchar("return_no", { length: 40 }).notNull(),
+    supplierId: uuid("supplier_id")
+      .notNull()
+      .references(() => suppliers.id, { onDelete: "restrict" }),
+    storeId: uuid("store_id")
+      .notNull()
+      .references(() => stores.id, { onDelete: "restrict" }),
+    supplierInvoiceId: uuid("supplier_invoice_id")
+      .notNull()
+      .references(() => supplierInvoices.id, { onDelete: "restrict" }),
+    goodsReceiptId: uuid("goods_receipt_id")
+      .notNull()
+      .references(() => goodsReceipts.id, { onDelete: "restrict" }),
+    status: supplierReturnStatusEnum("status").notNull().default("draft"),
+    reason: text("reason").notNull(),
+    creditNoteNo: varchar("credit_note_no", { length: 64 }),
+    totalAmount: numeric("total_amount", { precision: 14, scale: 2 }).notNull(),
+    approvedBy: text("approved_by"),
+    approvedAt: timestamp("approved_at", { withTimezone: true }),
+    journalEntryId: uuid("journal_entry_id"),
+    cancelledReason: text("cancelled_reason"),
+    ...auditColumns,
+  },
+  (table) => ({
+    facilityNoIdx: uniqueIndex("supplier_returns_facility_no_idx").on(
+      table.facilityId,
+      table.returnNo,
+    ),
+    facilitySupplierIdx: index("supplier_returns_facility_supplier_idx").on(
+      table.facilityId,
+      table.supplierId,
+    ),
+    invoiceIdx: index("supplier_returns_invoice_idx").on(table.supplierInvoiceId),
+  }),
+);
+
+export const supplierReturnLines = pgTable(
+  "supplier_return_lines",
+  {
+    id: uuid("id").primaryKey().$defaultFn(newId),
+    facilityId: uuid("facility_id")
+      .notNull()
+      .references(() => facilities.id, { onDelete: "restrict" }),
+    supplierReturnId: uuid("supplier_return_id")
+      .notNull()
+      .references(() => supplierReturns.id, { onDelete: "restrict" }),
+    goodsReceiptLineId: uuid("goods_receipt_line_id")
+      .notNull()
+      .references(() => goodsReceiptLines.id, { onDelete: "restrict" }),
+    itemId: uuid("item_id")
+      .notNull()
+      .references(() => items.id, { onDelete: "restrict" }),
+    batchId: uuid("batch_id").references(() => itemBatches.id, { onDelete: "restrict" }),
+    quantity: integer("quantity").notNull(),
+    unitCost: numeric("unit_cost", { precision: 12, scale: 2 }).notNull(),
+    lineTotal: numeric("line_total", { precision: 14, scale: 2 }).notNull(),
+    note: text("note"),
+    ...auditColumns,
+  },
+  (table) => ({
+    returnReceiptLineIdx: uniqueIndex("supplier_return_lines_return_receipt_line_idx").on(
+      table.supplierReturnId,
+      table.goodsReceiptLineId,
+    ),
+    facilityIdx: index("supplier_return_lines_facility_idx").on(table.facilityId),
+  }),
+);
+
 export const reorderLevels = pgTable(
   "reorder_levels",
   {
@@ -511,5 +689,13 @@ export type SupplierInvoice = typeof supplierInvoices.$inferSelect;
 export type NewSupplierInvoice = typeof supplierInvoices.$inferInsert;
 export type SupplierPayment = typeof supplierPayments.$inferSelect;
 export type NewSupplierPayment = typeof supplierPayments.$inferInsert;
+export type StockTake = typeof stockTakes.$inferSelect;
+export type NewStockTake = typeof stockTakes.$inferInsert;
+export type StockTakeLine = typeof stockTakeLines.$inferSelect;
+export type NewStockTakeLine = typeof stockTakeLines.$inferInsert;
+export type SupplierReturn = typeof supplierReturns.$inferSelect;
+export type NewSupplierReturn = typeof supplierReturns.$inferInsert;
+export type SupplierReturnLine = typeof supplierReturnLines.$inferSelect;
+export type NewSupplierReturnLine = typeof supplierReturnLines.$inferInsert;
 export type ReorderLevel = typeof reorderLevels.$inferSelect;
 export type NewReorderLevel = typeof reorderLevels.$inferInsert;

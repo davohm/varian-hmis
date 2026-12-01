@@ -104,6 +104,10 @@ export const SYNC_OUTBOUND_TABLES = [
   "supplier_invoices",
   "supplier_invoice_lines",
   "supplier_payments",
+  "stock_takes",
+  "stock_take_lines",
+  "supplier_returns",
+  "supplier_return_lines",
   "reorder_levels",
   // HR and payroll
   "employees",
@@ -281,6 +285,10 @@ export const SYNC_NO_HARD_DELETE_TABLES = [
   "supplier_invoices",
   "supplier_invoice_lines",
   "supplier_payments",
+  "stock_takes",
+  "stock_take_lines",
+  "supplier_returns",
+  "supplier_return_lines",
   "reorder_levels",
   // Personnel and payroll history; retire by status, never delete.
   "employees",

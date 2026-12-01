@@ -1299,7 +1299,8 @@ export async function recordSupplierPayment(
       if (invoice.status === "paid") throw new Error("The invoice is already fully paid");
       assertDifferentActor("prepare and pay the same supplier invoice", userId, invoice.recordedBy);
 
-      const outstandingCents = toCents(invoice.amount) - toCents(invoice.paidAmount);
+      const outstandingCents =
+        toCents(invoice.amount) - toCents(invoice.creditedAmount) - toCents(invoice.paidAmount);
       if (amountCents > outstandingCents) {
         throw new Error("Payment exceeds the outstanding invoice balance");
       }

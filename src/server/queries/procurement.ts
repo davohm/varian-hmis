@@ -20,6 +20,8 @@ import {
   supplierInvoices,
   supplierPayments,
   supplierQuotes,
+  supplierReturnLines,
+  supplierReturns,
   suppliers,
 } from "@/server/db/schema";
 
@@ -50,9 +52,12 @@ export async function getProcurementOverview(
         WHERE facility_id = ${facilityId}::uuid
           AND status IN ('draft', 'approved', 'partially_received')) AS open_purchase_orders,
       (SELECT count(*)::int FROM supplier_invoices
-        WHERE facility_id = ${facilityId}::uuid AND status <> 'paid') AS unpaid_invoice_count,
-      (SELECT coalesce(sum(amount - paid_amount), 0)::numeric(14,2) FROM supplier_invoices
-        WHERE facility_id = ${facilityId}::uuid AND status <> 'paid') AS unpaid_invoice_amount,
+        WHERE facility_id = ${facilityId}::uuid
+          AND amount - credited_amount - paid_amount > 0) AS unpaid_invoice_count,
+      (SELECT coalesce(sum(amount - credited_amount - paid_amount), 0)::numeric(14,2)
+        FROM supplier_invoices
+        WHERE facility_id = ${facilityId}::uuid
+          AND amount - credited_amount - paid_amount > 0) AS unpaid_invoice_amount,
       (SELECT coalesce(sum(sb.quantity * ib.unit_cost), 0)::numeric(14,2)
         FROM stock_balances sb
         JOIN item_batches ib ON ib.id = sb.batch_id
@@ -514,7 +519,32 @@ export async function getSupplierInvoice(
     .select()
     .from(supplierPayments)
     .where(eq(supplierPayments.invoiceId, supplierInvoiceId));
-  return { ...header[0], lines, payments };
+  const returned = await database
+    .select({
+      goodsReceiptLineId: supplierReturnLines.goodsReceiptLineId,
+      quantity: sql<number>`coalesce(sum(${supplierReturnLines.quantity}), 0)::int`.as("quantity"),
+    })
+    .from(supplierReturnLines)
+    .innerJoin(supplierReturns, eq(supplierReturns.id, supplierReturnLines.supplierReturnId))
+    .where(
+      and(
+        eq(supplierReturnLines.facilityId, facilityId),
+        eq(supplierReturns.status, "approved"),
+        eq(supplierReturns.supplierInvoiceId, supplierInvoiceId),
+      ),
+    )
+    .groupBy(supplierReturnLines.goodsReceiptLineId);
+  const returnedByLine = new Map(
+    returned.map((row) => [row.goodsReceiptLineId, Number(row.quantity)]),
+  );
+  return {
+    ...header[0],
+    lines: lines.map((line) => ({
+      ...line,
+      returnedQuantity: returnedByLine.get(line.goodsReceiptLineId) ?? 0,
+    })),
+    payments,
+  };
 }
 
 export interface SupplierPaymentRow {
@@ -718,4 +748,252 @@ export async function getThreeWayVarianceReport(
     ORDER BY po.created_at DESC
   `);
   return (result as unknown as { rows?: ThreeWayVarianceRow[] }).rows ?? [];
+}
+
+/* ------------------------------------------------------------------ */
+/* Stock takes                                                         */
+/* ------------------------------------------------------------------ */
+
+export interface StockTakeRow {
+  id: string;
+  stockTakeNo: string;
+  storeId: string;
+  storeName: string;
+  status: string;
+  description: string | null;
+  lineCount: number;
+  varianceLines: number;
+  netVariance: number;
+  createdAt: string;
+  approvedAt: string | null;
+}
+
+export async function listStockTakes(
+  database: ProcurementDatabase,
+  facilityId: string,
+): Promise<StockTakeRow[]> {
+  const result = await database.execute(sql`
+    SELECT
+      st.id,
+      st.stock_take_no AS "stockTakeNo",
+      st.store_id AS "storeId",
+      s.name AS "storeName",
+      st.status,
+      st.description,
+      st.created_at AS "createdAt",
+      st.approved_at AS "approvedAt",
+      (SELECT count(*)::int FROM stock_take_lines l WHERE l.stock_take_id = st.id) AS "lineCount",
+      (SELECT count(*)::int FROM stock_take_lines l
+        WHERE l.stock_take_id = st.id AND coalesce(l.variance_quantity, 0) <> 0) AS "varianceLines",
+      (SELECT coalesce(sum(l.variance_quantity), 0)::int FROM stock_take_lines l
+        WHERE l.stock_take_id = st.id) AS "netVariance"
+    FROM stock_takes st
+    JOIN stores s ON s.id = st.store_id
+    WHERE st.facility_id = ${facilityId}::uuid
+    ORDER BY st.created_at DESC
+  `);
+  const rows = (result as unknown as { rows?: StockTakeRow[] }).rows ?? [];
+  return rows.map((row) => ({
+    ...row,
+    lineCount: Number(row.lineCount),
+    varianceLines: Number(row.varianceLines),
+    netVariance: Number(row.netVariance),
+  }));
+}
+
+export interface StockTakeLineRow {
+  id: string;
+  itemId: string;
+  itemCode: string;
+  itemName: string;
+  batchId: string;
+  batchNo: string;
+  expiryDate: string | null;
+  systemQuantity: number;
+  countedQuantity: number | null;
+  varianceQuantity: number | null;
+  unitCost: string;
+  note: string | null;
+}
+
+export interface StockTakeDetail extends StockTakeRow {
+  submittedBy: string | null;
+  submittedAt: string | null;
+  approvedBy: string | null;
+  postedAt: string | null;
+  cancelledReason: string | null;
+  note: string | null;
+  lines: StockTakeLineRow[];
+}
+
+export async function getStockTake(
+  database: ProcurementDatabase,
+  facilityId: string,
+  stockTakeId: string,
+): Promise<StockTakeDetail | null> {
+  const rows = await listStockTakes(database, facilityId);
+  const header = rows.find((row) => row.id === stockTakeId);
+  if (!header) return null;
+  const meta = await database.execute(sql`
+    SELECT st.submitted_by AS "submittedBy", st.submitted_at AS "submittedAt",
+           st.approved_by AS "approvedBy", st.posted_at AS "postedAt",
+           st.cancelled_reason AS "cancelledReason", st.note
+    FROM stock_takes st
+    WHERE st.id = ${stockTakeId}::uuid AND st.facility_id = ${facilityId}::uuid
+  `);
+  const detail = (meta as unknown as { rows?: Array<Record<string, string | null>> }).rows?.[0] ?? {};
+  const lineResult = await database.execute(sql`
+    SELECT
+      l.id,
+      l.item_id AS "itemId",
+      i.code AS "itemCode",
+      i.name AS "itemName",
+      l.batch_id AS "batchId",
+      b.batch_no AS "batchNo",
+      b.expiry_date AS "expiryDate",
+      l.system_quantity AS "systemQuantity",
+      l.counted_quantity AS "countedQuantity",
+      l.variance_quantity AS "varianceQuantity",
+      l.unit_cost AS "unitCost",
+      l.note
+    FROM stock_take_lines l
+    JOIN items i ON i.id = l.item_id
+    JOIN item_batches b ON b.id = l.batch_id
+    WHERE l.stock_take_id = ${stockTakeId}::uuid
+    ORDER BY i.name, b.batch_no
+  `);
+  const lines = ((lineResult as unknown as { rows?: StockTakeLineRow[] }).rows ?? []).map(
+    (line) => ({
+      ...line,
+      systemQuantity: Number(line.systemQuantity),
+      countedQuantity: line.countedQuantity === null ? null : Number(line.countedQuantity),
+      varianceQuantity: line.varianceQuantity === null ? null : Number(line.varianceQuantity),
+    }),
+  );
+  return {
+    ...header,
+    submittedBy: detail.submittedBy ?? null,
+    submittedAt: detail.submittedAt ?? null,
+    approvedBy: detail.approvedBy ?? null,
+    postedAt: detail.postedAt ?? null,
+    cancelledReason: detail.cancelledReason ?? null,
+    note: detail.note ?? null,
+    lines,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Supplier returns                                                    */
+/* ------------------------------------------------------------------ */
+
+export interface SupplierReturnRow {
+  id: string;
+  returnNo: string;
+  supplierId: string;
+  supplierName: string;
+  storeId: string;
+  storeName: string;
+  supplierInvoiceId: string;
+  invoiceNo: string;
+  status: string;
+  reason: string;
+  creditNoteNo: string | null;
+  totalAmount: string;
+  createdAt: string;
+  approvedAt: string | null;
+}
+
+export async function listSupplierReturns(
+  database: ProcurementDatabase,
+  facilityId: string,
+): Promise<SupplierReturnRow[]> {
+  const result = await database.execute(sql`
+    SELECT
+      sr.id,
+      sr.return_no AS "returnNo",
+      sr.supplier_id AS "supplierId",
+      sup.name AS "supplierName",
+      sr.store_id AS "storeId",
+      s.name AS "storeName",
+      sr.supplier_invoice_id AS "supplierInvoiceId",
+      si.invoice_no AS "invoiceNo",
+      sr.status,
+      sr.reason,
+      sr.credit_note_no AS "creditNoteNo",
+      sr.total_amount AS "totalAmount",
+      sr.created_at AS "createdAt",
+      sr.approved_at AS "approvedAt"
+    FROM supplier_returns sr
+    JOIN suppliers sup ON sup.id = sr.supplier_id
+    JOIN stores s ON s.id = sr.store_id
+    JOIN supplier_invoices si ON si.id = sr.supplier_invoice_id
+    WHERE sr.facility_id = ${facilityId}::uuid
+    ORDER BY sr.created_at DESC
+  `);
+  return (result as unknown as { rows?: SupplierReturnRow[] }).rows ?? [];
+}
+
+export interface SupplierReturnLineRow {
+  id: string;
+  goodsReceiptLineId: string;
+  itemId: string;
+  itemName: string;
+  batchId: string | null;
+  batchNo: string | null;
+  quantity: number;
+  unitCost: string;
+  lineTotal: string;
+  note: string | null;
+}
+
+export interface SupplierReturnDetail extends SupplierReturnRow {
+  approvedBy: string | null;
+  journalEntryId: string | null;
+  cancelledReason: string | null;
+  lines: SupplierReturnLineRow[];
+}
+
+export async function getSupplierReturn(
+  database: ProcurementDatabase,
+  facilityId: string,
+  supplierReturnId: string,
+): Promise<SupplierReturnDetail | null> {
+  const rows = await listSupplierReturns(database, facilityId);
+  const header = rows.find((row) => row.id === supplierReturnId);
+  if (!header) return null;
+  const meta = await database
+    .select({
+      approvedBy: supplierReturns.approvedBy,
+      journalEntryId: supplierReturns.journalEntryId,
+      cancelledReason: supplierReturns.cancelledReason,
+    })
+    .from(supplierReturns)
+    .where(
+      and(eq(supplierReturns.id, supplierReturnId), eq(supplierReturns.facilityId, facilityId)),
+    )
+    .limit(1);
+  const lines = await database
+    .select({
+      id: supplierReturnLines.id,
+      goodsReceiptLineId: supplierReturnLines.goodsReceiptLineId,
+      itemId: supplierReturnLines.itemId,
+      itemName: items.name,
+      batchId: supplierReturnLines.batchId,
+      batchNo: itemBatches.batchNo,
+      quantity: supplierReturnLines.quantity,
+      unitCost: supplierReturnLines.unitCost,
+      lineTotal: supplierReturnLines.lineTotal,
+      note: supplierReturnLines.note,
+    })
+    .from(supplierReturnLines)
+    .innerJoin(items, eq(items.id, supplierReturnLines.itemId))
+    .leftJoin(itemBatches, eq(itemBatches.id, supplierReturnLines.batchId))
+    .where(eq(supplierReturnLines.supplierReturnId, supplierReturnId));
+  return {
+    ...header,
+    approvedBy: meta[0]?.approvedBy ?? null,
+    journalEntryId: meta[0]?.journalEntryId ?? null,
+    cancelledReason: meta[0]?.cancelledReason ?? null,
+    lines,
+  };
 }

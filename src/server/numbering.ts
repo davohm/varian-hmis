@@ -20,6 +20,8 @@ export type NumberScope =
   | "goodsReceipt"
   | "supplierInvoice"
   | "supplierPayment"
+  | "stockTake"
+  | "supplierReturn"
   | "employee"
   | "payrollRun"
   | "payslip"
@@ -47,6 +49,8 @@ const scopeFormat: Record<NumberScope, { infix: string; width: number }> = {
   goodsReceipt: { infix: "GRN", width: 5 },
   supplierInvoice: { infix: "SINV", width: 5 },
   supplierPayment: { infix: "SPAY", width: 5 },
+  stockTake: { infix: "STK", width: 5 },
+  supplierReturn: { infix: "SRT", width: 5 },
   employee: { infix: "EMP", width: 5 },
   payrollRun: { infix: "PAY", width: 6 },
   payslip: { infix: "PSL", width: 6 },

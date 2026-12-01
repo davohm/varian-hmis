@@ -7,6 +7,8 @@ export type ProcurementTab =
   | "sourcing"
   | "orders"
   | "receiving"
+  | "stock-takes"
+  | "returns"
   | "invoices"
   | "stock";
 
@@ -55,6 +57,7 @@ export interface DocumentLine {
   expiryDate?: string | null;
   purchaseOrderLineId?: string;
   goodsReceiptLineId?: string;
+  returnedQuantity?: number;
   note?: string | null;
 }
 
@@ -223,6 +226,82 @@ export interface VarianceRow {
   invoicedAmount: string;
 }
 
+export interface StockTakeRow {
+  id: string;
+  stockTakeNo: string;
+  storeId: string;
+  storeName: string;
+  status: string;
+  description: string | null;
+  lineCount: number;
+  varianceLines: number;
+  netVariance: number;
+  createdAt: string;
+  approvedAt: string | null;
+}
+
+export interface StockTakeLineRow {
+  id: string;
+  itemId: string;
+  itemCode: string;
+  itemName: string;
+  batchId: string;
+  batchNo: string;
+  expiryDate: string | null;
+  systemQuantity: number;
+  countedQuantity: number | null;
+  varianceQuantity: number | null;
+  unitCost: string;
+  note: string | null;
+}
+
+export interface StockTakeDetail extends StockTakeRow {
+  submittedBy: string | null;
+  submittedAt: string | null;
+  approvedBy: string | null;
+  postedAt: string | null;
+  cancelledReason: string | null;
+  note: string | null;
+  lines: StockTakeLineRow[];
+}
+
+export interface SupplierReturnRow {
+  id: string;
+  returnNo: string;
+  supplierId: string;
+  supplierName: string;
+  storeId: string;
+  storeName: string;
+  supplierInvoiceId: string;
+  invoiceNo: string;
+  status: string;
+  reason: string;
+  creditNoteNo: string | null;
+  totalAmount: string;
+  createdAt: string;
+  approvedAt: string | null;
+}
+
+export interface SupplierReturnLineRow {
+  id: string;
+  goodsReceiptLineId: string;
+  itemId: string;
+  itemName: string;
+  batchId: string | null;
+  batchNo: string | null;
+  quantity: number;
+  unitCost: string;
+  lineTotal: string;
+  note: string | null;
+}
+
+export interface SupplierReturnDetail extends SupplierReturnRow {
+  approvedBy: string | null;
+  journalEntryId: string | null;
+  cancelledReason: string | null;
+  lines: SupplierReturnLineRow[];
+}
+
 export interface ProcurementData {
   overview: ProcurementOverview | null;
   suppliers: SupplierRow[];
@@ -244,6 +323,10 @@ export interface ProcurementData {
   stockValuation: StockValuationRow[];
   expiryReport: ExpiryRow[];
   varianceReport: VarianceRow[];
+  stockTakes: StockTakeRow[];
+  stockTakeDetail: StockTakeDetail | null;
+  supplierReturns: SupplierReturnRow[];
+  supplierReturnDetail: SupplierReturnDetail | null;
 }
 
 export type RunProcurementCommand = (
@@ -263,6 +346,8 @@ export interface ProcurementPanelProps {
   selectPurchaseOrder: (id: string) => void;
   selectGoodsReceipt: (id: string) => void;
   selectSupplierInvoice: (id: string) => void;
+  selectStockTake: (id: string) => void;
+  selectSupplierReturn: (id: string) => void;
 }
 
 export class ProcurementCommandError extends Error {

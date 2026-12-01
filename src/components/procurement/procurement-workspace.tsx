@@ -16,8 +16,10 @@ import { toast } from "sonner";
 import { OrdersPanel } from "@/components/procurement/procurement-orders-panel";
 import { ReceivingPanel } from "@/components/procurement/procurement-receiving-panel";
 import { RequisitionsPanel } from "@/components/procurement/procurement-requisitions-panel";
+import { ReturnsPanel } from "@/components/procurement/procurement-returns-panel";
 import { SourcingPanel } from "@/components/procurement/procurement-sourcing-panel";
 import { StockPanel } from "@/components/procurement/procurement-stock-panel";
+import { StockTakesPanel } from "@/components/procurement/procurement-stock-takes-panel";
 import { SuppliersPanel } from "@/components/procurement/procurement-suppliers-panel";
 import {
   formatMoney,
@@ -48,6 +50,10 @@ const EMPTY_DATA: ProcurementData = {
   stockValuation: [],
   expiryReport: [],
   varianceReport: [],
+  stockTakes: [],
+  stockTakeDetail: null,
+  supplierReturns: [],
+  supplierReturnDetail: null,
 };
 
 const TABS: Array<{ id: ProcurementTab; label: string }> = [
@@ -57,6 +63,8 @@ const TABS: Array<{ id: ProcurementTab; label: string }> = [
   { id: "sourcing", label: "RFQ & quotes" },
   { id: "orders", label: "LPOs" },
   { id: "receiving", label: "GRN & invoices" },
+  { id: "stock-takes", label: "Stock takes" },
+  { id: "returns", label: "Supplier returns" },
   { id: "stock", label: "Stock & reports" },
 ];
 
@@ -106,6 +114,8 @@ export function ProcurementWorkspace({ canWrite }: { canWrite: boolean }) {
   const [purchaseOrderId, setPurchaseOrderId] = useState("");
   const [goodsReceiptId, setGoodsReceiptId] = useState("");
   const [supplierInvoiceId, setSupplierInvoiceId] = useState("");
+  const [stockTakeId, setStockTakeId] = useState("");
+  const [supplierReturnId, setSupplierReturnId] = useState("");
 
   const load = useCallback(async () => {
     const params = new URLSearchParams();
@@ -114,6 +124,8 @@ export function ProcurementWorkspace({ canWrite }: { canWrite: boolean }) {
     if (purchaseOrderId) params.set("purchaseOrderId", purchaseOrderId);
     if (goodsReceiptId) params.set("goodsReceiptId", goodsReceiptId);
     if (supplierInvoiceId) params.set("supplierInvoiceId", supplierInvoiceId);
+    if (stockTakeId) params.set("stockTakeId", stockTakeId);
+    if (supplierReturnId) params.set("supplierReturnId", supplierReturnId);
     const response = await fetch(`/api/procurement?${params.toString()}`, { cache: "no-store" });
     if (response.status === 401 || response.status === 403) {
       toast.error("Your session changed. Returning to your workspace.");
@@ -125,7 +137,15 @@ export function ProcurementWorkspace({ canWrite }: { canWrite: boolean }) {
       throw new Error(body?.error ?? `Failed to load procurement data (${response.status})`);
     }
     setData((await response.json()) as ProcurementData);
-  }, [requisitionId, rfqId, purchaseOrderId, goodsReceiptId, supplierInvoiceId]);
+  }, [
+    requisitionId,
+    rfqId,
+    purchaseOrderId,
+    goodsReceiptId,
+    supplierInvoiceId,
+    stockTakeId,
+    supplierReturnId,
+  ]);
 
   const refresh = useCallback(async () => {
     try {
@@ -171,6 +191,8 @@ export function ProcurementWorkspace({ canWrite }: { canWrite: boolean }) {
     selectPurchaseOrder: setPurchaseOrderId,
     selectGoodsReceipt: setGoodsReceiptId,
     selectSupplierInvoice: setSupplierInvoiceId,
+    selectStockTake: setStockTakeId,
+    selectSupplierReturn: setSupplierReturnId,
   };
 
   if (loading) return <LoadingPanel label="Loading procurement workspace" />;
@@ -273,6 +295,8 @@ export function ProcurementWorkspace({ canWrite }: { canWrite: boolean }) {
         {activeTab === "sourcing" ? <SourcingPanel {...panelProps} /> : null}
         {activeTab === "orders" ? <OrdersPanel {...panelProps} /> : null}
         {activeTab === "receiving" ? <ReceivingPanel {...panelProps} /> : null}
+        {activeTab === "stock-takes" ? <StockTakesPanel {...panelProps} /> : null}
+        {activeTab === "returns" ? <ReturnsPanel {...panelProps} /> : null}
         {activeTab === "stock" ? <StockPanel {...panelProps} /> : null}
         {activeTab === "overview" ? (
           <div className="grid gap-4 lg:grid-cols-2">
