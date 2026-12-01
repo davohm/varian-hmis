@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -35,6 +36,34 @@ beforeAll(() => {
 afterAll(async () => {
   await ctx.pool.end();
 });
+
+/** Locate psql on the test machine instead of assuming the Windows installer path. */
+function findPsql(): string {
+  const fromEnv = process.env.PSQL_BIN;
+  if (fromEnv && existsSync(fromEnv)) return fromEnv;
+  const candidates = [
+    "C:\\Program Files\\PostgreSQL\\17\\bin\\psql.exe",
+    "C:\\Program Files\\PostgreSQL\\16\\bin\\psql.exe",
+    "/usr/lib/postgresql/19/bin/psql",
+    "/usr/lib/postgresql/18/bin/psql",
+    "/usr/lib/postgresql/17/bin/psql",
+    "/usr/lib/postgresql/16/bin/psql",
+    "/usr/bin/psql",
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  try {
+    const located = execFileSync(process.platform === "win32" ? "where" : "which", ["psql"], {
+      encoding: "utf8",
+    });
+    const first = located.trim().split(/\r?\n/)[0];
+    if (first) return first;
+  } catch {
+    // Fall through to the bare command name so the test fails with a clear spawn error.
+  }
+  return "psql";
+}
 
 function bootstrapPayload() {
   const suffix = randomUUID().slice(0, 8).toUpperCase();
@@ -100,7 +129,7 @@ describe("bootstrap first-run", () => {
     const dbName = `vhmis_bootstrap_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
     const adminUrl = new URL(DATABASE_URL);
     const adminDb = adminUrl.pathname.replace(/^\//, "") || "postgres";
-    const psql = "C:\\Program Files\\PostgreSQL\\17\\bin\\psql.exe";
+    const psql = findPsql();
     execFileSync(psql, [DATABASE_URL.replace(`/${adminDb}`, "/postgres"), "-c", `CREATE DATABASE ${dbName};`], {
       stdio: "pipe",
     });
