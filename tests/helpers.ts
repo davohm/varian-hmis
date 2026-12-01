@@ -38,6 +38,7 @@ import {
   dataSharingAgreements,
   dataSubjectRequests,
   attendanceRecords,
+  appointments,
   deathNotifications,
   depreciationEntries,
   depreciationRunApprovals,
@@ -82,6 +83,7 @@ import {
   nextOfKin,
   notifiableEvents,
   numberSequences,
+  patientRecalls,
   patients,
   payerBenefits,
   payerContracts,
@@ -369,6 +371,8 @@ export async function cleanupTestFacility(db: TestDatabase["db"], facilityId: st
     await tx.delete(labTests).where(eq(labTests.facilityId, facilityId));
     await tx.delete(triageVitals).where(eq(triageVitals.facilityId, facilityId));
     await tx.delete(queueEntries).where(eq(queueEntries.facilityId, facilityId));
+    await tx.delete(patientRecalls).where(eq(patientRecalls.facilityId, facilityId));
+    await tx.delete(appointments).where(eq(appointments.facilityId, facilityId));
     await tx.delete(reportCells).where(eq(reportCells.facilityId, facilityId));
     await tx.delete(reportSavedViews).where(eq(reportSavedViews.facilityId, facilityId));
     await tx.delete(reportRuns).where(eq(reportRuns.facilityId, facilityId));

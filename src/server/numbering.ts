@@ -28,6 +28,7 @@ export type NumberScope =
   | "maintenanceOrder"
   | "assetValuation"
   | "assetDisposal"
+  | "appointment"
   | "breach";
 
 const scopeFormat: Record<NumberScope, { infix: string; width: number }> = {
@@ -54,6 +55,7 @@ const scopeFormat: Record<NumberScope, { infix: string; width: number }> = {
   maintenanceOrder: { infix: "MO", width: 5 },
   assetValuation: { infix: "AVL", width: 5 },
   assetDisposal: { infix: "DSP", width: 5 },
+  appointment: { infix: "A", width: 6 },
   breach: { infix: "BR", width: 5 },
 };
 

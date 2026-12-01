@@ -17,6 +17,7 @@ import { newId } from "@/lib/uuid";
 import { recordAudit } from "@/server/audit";
 import { syncEncounterCharges } from "@/server/charges";
 import {
+  appointments,
   clinicalNotes,
   diagnoses,
   encounters,
@@ -989,6 +990,34 @@ export async function dischargeEncounter(
           ),
         );
 
+      // The booking that opened this encounter is finished with the visit. Any
+      // appointment still marked checked-in is closed in the same transaction.
+      const finishedAppointments = await tx
+        .update(appointments)
+        .set({
+          status: "completed",
+          completedAt: now,
+          updatedAt: now,
+          version: sql`${appointments.version} + 1`,
+        })
+        .where(
+          and(
+            eq(appointments.facilityId, values.facilityId),
+            eq(appointments.encounterId, encounter.id),
+            eq(appointments.status, "checked_in"),
+          ),
+        )
+        .returning({ id: appointments.id });
+
+      for (const appointment of finishedAppointments) {
+        await publishEvent(tx, {
+          type: "appointment.completed",
+          facilityId: values.facilityId,
+          appointmentId: appointment.id,
+          encounterId: encounter.id,
+        });
+      }
+
       await recordAudit(tx, {
         facilityId: values.facilityId,
         userId,
@@ -1000,6 +1029,7 @@ export async function dischargeEncounter(
           encounterNo: encounter.encounterNo,
           outcome: values.outcome,
           outcomeNotes: values.outcomeNotes ?? null,
+          appointmentIds: finishedAppointments.map((appointment) => appointment.id),
         },
         deviceId: values.actor.deviceId,
         ip: values.actor.ip,

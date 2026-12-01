@@ -132,10 +132,50 @@ export const ROLE_NAV_ITEMS: Record<Role, NavItem[]> = {
       group: "Front desk",
     },
     {
+      label: "Appointments",
+      href: "/reception/appointments",
+      description: "Book visits, check patients in and track no-shows.",
+      group: "Front desk",
+    },
+    {
+      label: "Recalls",
+      href: "/reception/appointments/recalls",
+      description: "Work the recall list and bring patients back on time.",
+      group: "Front desk",
+    },
+    {
       label: "Patient registry",
       href: "/reception/patients",
       description: "Search the facility's patient records.",
       group: "Patients",
+    },
+  ],
+  doctor: [
+    {
+      label: "Consultation",
+      href: "/doctor",
+      description: "Review patients, order tests and prescribe treatment.",
+      group: "Workspace",
+    },
+    {
+      label: "Schedule",
+      href: "/reception/appointments",
+      description: "See booked visits and patients due for recall.",
+      group: "Front desk",
+    },
+  ],
+  triage_nurse: [
+    {
+      label: "Triage",
+      href: "/triage",
+      description: "Record vitals and assign triage category.",
+      group: "Workspace",
+    },
+    {
+      label: "Schedule",
+      href: "/reception/appointments",
+      description: "See booked visits and patients due for recall.",
+      group: "Front desk",
     },
   ],
 };
@@ -211,6 +251,23 @@ export const ASSIGNABLE_ROLES: Role[] = [
 ];
 
 /** ERP roles may read finance screens; only finance roles may write. */
+/** Front-desk scheduling spans booking, check-in and clinical follow-up. */
+export const APPOINTMENT_READ_ROLES: Role[] = [
+  "receptionist",
+  "triage_nurse",
+  "doctor",
+  "admin",
+  "super_admin",
+];
+
+export const APPOINTMENT_WRITE_ROLES: Role[] = [
+  "receptionist",
+  "triage_nurse",
+  "doctor",
+  "admin",
+  "super_admin",
+];
+
 export const FINANCE_READ_ROLES: Role[] = [
   "accountant",
   "finance_officer",
